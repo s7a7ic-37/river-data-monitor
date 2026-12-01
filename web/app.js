@@ -14,6 +14,7 @@ const download = byId("reading-download");
 const refreshButton = byId("refresh-readings");
 let currentSnapshot;
 let selectedHours = 24;
+let inspectedAt;
 
 function showStatus(message, attention = false) {
   status.textContent = message;
@@ -46,7 +47,7 @@ function showGaps(gaps) {
   }));
 }
 
-function drawChart(readings, hours) {
+function drawChart(readings, hours, preserveReadingAt) {
   const end = Date.parse(readings.at(-1)[0]);
   const start = end - hours * hour;
   const points = readings
@@ -82,12 +83,14 @@ function drawChart(readings, hours) {
   const guide = byId("reading-guide");
   const previous = byId("reading-prev");
   const next = byId("reading-next");
+  const preservedIndex = points.findIndex(([at]) => at === preserveReadingAt);
   slider.max = points.length - 1;
-  slider.value = slider.max;
+  slider.value = preservedIndex < 0 ? slider.max : preservedIndex;
   slider.disabled = points.length === 1;
   function showReading() {
     const index = slider.valueAsNumber;
     const [at, metres] = points[index];
+    inspectedAt = index === points.length - 1 ? undefined : at;
     const label = time.format(at) + " · " + metres.toFixed(3) + " m";
     byId("reading-value").textContent = label;
     slider.setAttribute("aria-valuetext", label);
@@ -151,7 +154,7 @@ function showSnapshot(snapshot, backup) {
   if (latest) {
     byId("height").textContent = latest[1].toFixed(3) + " m";
     byId("measured-at").textContent = time.format(new Date(latest[0]));
-    drawChart(readings, selectedHours);
+    drawChart(readings, selectedHours, inspectedAt);
     byId("reading-rows").replaceChildren();
     for (const [at, metres] of readings.slice(-12).reverse()) {
       const row = byId("reading-rows").insertRow();
