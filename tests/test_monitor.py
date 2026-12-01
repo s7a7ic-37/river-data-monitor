@@ -1,10 +1,13 @@
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
-from monitor import MEASURE, parse_batch, refresh
+from monitor import MEASURE, WINDOW, fetch_readings, parse_batch, refresh
 
 
 NOW = datetime(2026, 11, 21, 14, tzinfo=UTC)
@@ -22,6 +25,41 @@ class ImportTests(unittest.TestCase):
 
     def reload(self):
         return json.loads(self.path.read_text())
+
+    def test_temporary_provider_failure_retries_once(self):
+        payload = {"items": [reading()]}
+        for error in (TimeoutError(), HTTPError(MEASURE, 503, "test", {}, None)):
+            with (
+                self.subTest(error=error),
+                patch("monitor.urlopen", side_effect=[error, BytesIO(json.dumps(payload).encode())]) as request,
+                patch("monitor.sleep") as wait,
+            ):
+                self.assertEqual(fetch_readings(NOW - WINDOW), payload)
+                self.assertEqual(request.call_count, 2)
+                wait.assert_called_once_with(2)
+
+    def test_provider_error_after_retry_keeps_the_last_successful_snapshot(self):
+        refresh(self.path, lambda _: {"items": [reading()]}, NOW)
+        good = self.reload()
+        with patch("monitor.urlopen", side_effect=TimeoutError()) as request, patch("monitor.sleep") as wait:
+            result = refresh(self.path, now=NOW + timedelta(hours=1))
+        self.assertEqual(request.call_count, 2)
+        wait.assert_called_once_with(2)
+        self.assertIn("error", result)
+        self.assertEqual(self.reload()["readings"], good["readings"])
+        self.assertEqual(self.reload()["last_import"], good["last_import"])
+
+    def test_provider_rate_limit_and_retry_after_do_not_trigger_immediate_retries(self):
+        for code, headers in ((404, {}), (429, {}), (503, {"Retry-After": "120"})):
+            with (
+                self.subTest(code=code),
+                patch("monitor.urlopen", side_effect=HTTPError(MEASURE, code, "test", headers, None)) as request,
+                patch("monitor.sleep") as wait,
+            ):
+                with self.assertRaises(HTTPError):
+                    fetch_readings(NOW - WINDOW)
+                request.assert_called_once()
+                wait.assert_not_called()
 
     def test_repeat_import_and_revision_keep_one_row_per_timestamp(self):
         first = refresh(self.path, lambda _: {"items": [reading()]}, NOW)

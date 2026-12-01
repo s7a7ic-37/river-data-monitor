@@ -7,6 +7,8 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import sleep
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -28,8 +30,19 @@ def fetch_readings(since):
         f"{MEASURE}/readings?{query}",
         headers={"Accept": "application/json", "User-Agent": "RiverDataMonitor/1.0 (+https://river.artemislab.co.uk)"},
     )
-    with urlopen(request, timeout=15) as response:
-        body = response.read(512 * 1024 + 1)
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=15) as response:
+                body = response.read(512 * 1024 + 1)
+            break
+        except OSError as error:
+            if attempt:
+                raise
+            if isinstance(error, HTTPError):
+                if error.code not in (500, 502, 503, 504) or (error.headers and error.headers.get("Retry-After")):
+                    raise
+                error.close()
+            sleep(2)
     if len(body) > 512 * 1024:
         raise ValueError("Feed exceeded the response size limit")
     return json.loads(body)
